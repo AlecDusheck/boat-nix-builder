@@ -1,0 +1,25 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "boat-nix-builder",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": { "enabled": true },
+  // cpu grows with bytes carried
+  "limits": { "cpu_ms": 300000 },
+  // near boat's sandboxes (warsaw)
+  "placement": { "region": "gcp:europe-central2" },
+  "r2_buckets": [{ "binding": "CACHE", "bucket_name": "boat-nix-builder" }],
+  "durable_objects": { "bindings": [{ "name": "POOL", "class_name": "Pool" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Pool"] }],
+  "secrets": { "required": ["BOAT_API_KEY", "AUTHORIZED_KEYS"] },
+  // TYPE: sandbox size. CACHE_URL: a nix store url (s3://…, https://…) to use instead of the R2 binding;
+  // its credentials go in the optional BUILDER_ENV secret, KEY=value lines for nix on the sandboxes.
+  // SETUP: shell run at the end of each new sandbox's setup. START: shell run each time a sandbox starts.
+  "vars": { "TYPE": "large", "CACHE_URL": "", "SETUP": "", "START": "" },
+  "rules": [{ "type": "Text", "globs": ["**/*.sh"] }],
+  // ssh2 on workers
+  "build": { "command": "node build.mjs" },
+  "alias": { "cpu-features": "./src/empty.js" },
+  "define": { "__dirname": "\"/\"" },
+}

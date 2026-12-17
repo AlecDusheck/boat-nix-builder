@@ -1,0 +1,7 @@
+node_modules/
+.wrangler/
+result
+worker-configuration.d.ts
+.dev.vars
+src/poly1305.wasm
+.DS_Store

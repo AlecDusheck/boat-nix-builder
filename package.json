@@ -1,0 +1,44 @@
+{
+  "name": "boat-nix-builder",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "check": "wrangler types && tsc",
+    "test": "node build.mjs && vitest run",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "^1.11.3",
+    "@types/node": "^26.6.12",
+    "@types/ssh2": "^1.15.6",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2",
+    "wrangler": "^4.175.0"
+  },
+  "cloudflare": {
+    "bindings": {
+      "BOAT_API_KEY": {
+        "description": "`boat api-key create nix-builder --ttl 365d --actions sandbox.create,sandbox.read,sandbox.update,sandbox.stop,sandbox.resume,sandbox.fork,exec,ssh`"
+      },
+      "AUTHORIZED_KEYS": {
+        "description": "Public SSH keys allowed to build, one per line."
+      },
+      "TYPE": {
+        "description": "The sandbox size: small, default, large or xlarge."
+      },
+      "CACHE_URL": {
+        "description": "Optional Nix store for the cache instead of R2, e.g. s3://bucket?endpoint=…; credentials go in the BUILDER_ENV secret."
+      },
+      "SETUP": {
+        "description": "Optional shell run at the end of each new sandbox's setup."
+      },
+      "START": {
+        "description": "Optional shell run each time a sandbox starts, for state a boot loses."
+      }
+    }
+  },
+  "dependencies": {
+    "ssh2": "^1.17.0"
+  },
+  "packageManager": "pnpm@12.9.0"
+}
