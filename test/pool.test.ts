@@ -12,6 +12,7 @@ interface Fake {
   snapshotCompletedAt?: string;
   daemons: number;
   resumeError?: string;
+  uncached?: boolean;
   starts: number;
 }
 const sandboxes = new Map<string, Fake>();
@@ -50,6 +51,8 @@ async function api(input: RequestInfo | URL, init?: RequestInit) {
       return Response.json({});
     case "POST commands": {
       const { command } = await req.json<{ command: string }>();
+      if (command.includes("/etc/nix/uncached"))
+        return Response.json({ success: !sb.uncached, exitCode: sb.uncached ? 1 : 0, stdout: "", stderr: "" });
       if (command !== START)
         return Response.json({ success: true, exitCode: 0, stdout: `${sb.daemons}\n`, stderr: "" });
       sb.starts++;
@@ -164,6 +167,17 @@ it("fails a sandbox whose START fails", async () => {
   );
   expect(String(error)).toContain("exit 1");
   expect(sandboxes.size).toBe(0);
+});
+
+it("drops a sandbox whose upload to the cache failed when released", async () => {
+  const stub = pool();
+  const a = await stub.lease();
+  const fake = sandboxes.get(a.id);
+  if (fake) fake.uncached = true;
+  await stub.release(a.id);
+  expect(sandboxes.has(a.id)).toBe(false);
+  expect(await state(stub, a.id)).toBeUndefined();
+  expect((await stub.lease()).id).not.toBe(a.id);
 });
 
 it("generates ssh keys that parse back, whatever their leading bytes", async () => {

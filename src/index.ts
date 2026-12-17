@@ -45,6 +45,7 @@ const TICK_MS = 10 * 60_000; // alarm period; a sandbox free this long stops
 const TTL_SECONDS = 3600; // boat stops a sandbox the alarm stops renewing
 const READY_MS = 20 * 60_000; // longest setup
 const API_MS = 60_000;
+const UPLOADED = "[ ! -e /etc/nix/uncached ] || { echo 'an upload to the cache failed' >&2; exit 1; }";
 // as root: forks restore the daemon socket unusable
 const DAEMON = "sudo sh -c 'set -a; . /etc/nix/builder.env; exec /nix/var/nix/profiles/default/bin/nix-daemon --stdio'";
 
@@ -119,8 +120,14 @@ export class Pool extends DurableObject<Env> {
   }
 
   async release(id: string) {
+    if (this.sandboxes.get(id)?.state !== "busy") return;
+    // a sandbox that failed to upload holds paths the cache lacks
+    const uploaded = await this.run(id, UPLOADED).then(
+      () => true,
+      (e) => this.fail(id, e).then(() => false),
+    );
     const sb = this.sandboxes.get(id);
-    if (sb?.state === "busy") await this.put({ ...sb, state: "free" });
+    if (uploaded && sb?.state === "busy") await this.put({ ...sb, state: "free" });
   }
 
   remote(id: string) {

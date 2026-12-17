@@ -22,7 +22,7 @@ fi
 sudo tee /etc/nix/upload >/dev/null <<UPLOAD
 #!/bin/sh
 $nix copy --to '$CACHE_URL$(case "$CACHE_URL" in *\?*) echo '&' ;; *) echo '?' ;; esac)compression=zstd&secret-key=/etc/nix/cache.sec' \$OUT_PATHS ||
-  echo "boat-nix-builder: not cached: \$OUT_PATHS" >&2
+  { touch /etc/nix/uncached; echo "boat-nix-builder: not cached: \$OUT_PATHS" >&2; exit 1; }
 UPLOAD
 sudo chmod 700 /etc/nix/upload
 sudo tee -a /etc/nix/nix.conf >/dev/null <<CONF
