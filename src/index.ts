@@ -272,7 +272,7 @@ function bridge(channel: ServerChannel, { endpoint, hostKey }: Running, clientKe
         remote.stderr.pipe(channel.stderr);
         remote.on("exit", (code: number | null) => code !== null && channel.exit(code));
         const end = () => {
-          channel.end();
+          channel.close();
           ssh.end();
           done();
         };
@@ -284,6 +284,7 @@ function bridge(channel: ServerChannel, { endpoint, hostKey }: Running, clientKe
       sock: tcp(endpoint),
       username: "user",
       privateKey: clientKey,
+      keepaliveInterval: 30_000, // idle connections to the sandbox drop within minutes
       hostVerifier: (key: Buffer) => key.toString("base64") === hostKey,
     });
   });
