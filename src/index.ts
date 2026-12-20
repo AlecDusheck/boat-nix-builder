@@ -51,10 +51,10 @@ class BoatError extends Error {
   }
 }
 
-async function boat<T>(env: Env, method: string, path: string, body?: object): Promise<T> {
+async function boat<T>(env: Env, method: string, path: string, body?: object, headers?: HeadersInit): Promise<T> {
   const res = await fetch(`https://boat.dev/api/v1${path}`, {
     method,
-    headers: { authorization: `Bearer ${env.BOAT_API_KEY}`, "content-type": "application/json" },
+    headers: { authorization: `Bearer ${env.BOAT_API_KEY}`, "content-type": "application/json", ...headers },
     body: body && JSON.stringify(body),
     signal: AbortSignal.timeout(API_MS),
   });
@@ -96,7 +96,7 @@ export class Pool extends DurableObject<Env> {
   async release(id: string) {
     this.sandboxes.delete(id);
     await this.ctx.storage.put("sandboxes", this.sandboxes);
-    await boat(this.env, "DELETE", `/sandboxes/${id}`).catch((e) => {
+    await boat(this.env, "DELETE", `/sandboxes/${id}`, undefined, { "x-ascii-confirm-delete": id }).catch((e) => {
       if (!(e instanceof BoatError && e.status === 404)) throw e;
     });
   }

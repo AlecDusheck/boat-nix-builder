@@ -38,6 +38,7 @@ async function api(input: RequestInfo | URL, init?: RequestInit) {
     case "PATCH ":
       return Response.json({});
     case "DELETE ":
+      if (req.headers.get("x-ascii-confirm-delete") !== id) return new Response("confirm", { status: 409 });
       sandboxes.delete(id);
       return Response.json({});
   }
