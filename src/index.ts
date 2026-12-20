@@ -7,17 +7,12 @@ import { generateKeys, type Keys, parseKey, publicKey } from "./keys";
 import setupScript from "./setup.sh";
 import ssh2, { type ServerChannel } from "ssh2";
 
-// starting: a lease is bringing it up. free, busy: running. stopping, stopped: disk kept for resume.
-type Sandbox = {
-  readonly id: string;
-  readonly since: number; // entered state
-  readonly readyAt?: number; // set up; its later snapshots hold the setup
-} & (
-  | { readonly state: "starting" | "stopping" | "stopped" }
-  | { readonly state: "free" | "busy"; readonly endpoint: string; readonly hostKey: string }
+// starting: a lease is setting it up. busy: a build has it.
+// boat's snapshots copy files mid-write, so a sandbox serves one build and is deleted
+type Sandbox = { readonly id: string; readonly since: number } & (
+  { readonly state: "starting" } | { readonly state: "busy"; readonly endpoint: string; readonly hostKey: string }
 );
-type State = Sandbox["state"];
-type Running = Extract<Sandbox, { state: "free" | "busy" }>;
+type Running = Extract<Sandbox, { state: "busy" }>;
 // Omit on each variant: Omit on a union merges them
 type Unstamped<T> = T extends unknown ? Omit<T, "since"> : never;
 
@@ -36,18 +31,25 @@ interface Output {
 interface Remote {
   state: string;
   setupStatus?: string;
-  snapshotCompletedAt?: string;
   error?: string;
   setupError?: string;
 }
 
-const TICK_MS = 10 * 60_000; // alarm period; a sandbox free this long stops
+const TICK_MS = 10 * 60_000; // alarm period
 const TTL_SECONDS = 3600; // boat stops a sandbox the alarm stops renewing
 const READY_MS = 20 * 60_000; // longest setup
 const API_MS = 60_000;
-const UPLOADED = "[ ! -e /etc/nix/uncached ] || { echo 'an upload to the cache failed' >&2; exit 1; }";
-// as root: forks restore the daemon socket unusable
+// as root: the post-build hook needs builder.env
 const DAEMON = "sudo sh -c 'set -a; . /etc/nix/builder.env; exec /nix/var/nix/profiles/default/bin/nix-daemon --stdio'";
+
+class BoatError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
 
 async function boat<T>(env: Env, method: string, path: string, body?: object): Promise<T> {
   const res = await fetch(`https://boat.dev/api/v1${path}`, {
@@ -57,7 +59,7 @@ async function boat<T>(env: Env, method: string, path: string, body?: object): P
     signal: AbortSignal.timeout(API_MS),
   });
   const text = await res.text();
-  if (!res.ok) throw new Error(`boat ${method} ${path}: ${res.status} ${text}`);
+  if (!res.ok) throw new BoatError(res.status, `boat ${method} ${path}: ${res.status} ${text}`);
   return text && JSON.parse(text);
 }
 
@@ -90,96 +92,56 @@ export class Pool extends DurableObject<Env> {
     return next;
   }
 
-  // forgets a broken sandbox and deletes it
-  async fail(id: string, cause: unknown) {
-    console.error(`sandbox ${id}:`, cause);
+  // forgets a sandbox and deletes it
+  async release(id: string) {
     this.sandboxes.delete(id);
     await this.ctx.storage.put("sandboxes", this.sandboxes);
-    await boat(this.env, "DELETE", `/sandboxes/${id}`).catch((e) => console.error(`sandbox ${id}: delete:`, e));
+    await boat(this.env, "DELETE", `/sandboxes/${id}`).catch((e) => {
+      if (!(e instanceof BoatError && e.status === 404)) throw e;
+    });
   }
 
-  // the newest free sandbox, else a stopped one resumed, else a new one
-  async lease(cache?: string): Promise<Running> {
-    const newest = <S extends State>(state: S) =>
-      [...this.sandboxes.values()]
-        .filter((sb): sb is Sandbox & { state: S } => sb.state === state)
-        .sort((a, b) => b.since - a.since)
-        .at(0);
-    const free = newest("free");
-    if (free) return this.put({ ...free, state: "busy" });
-    const stopped = newest("stopped");
-    if (!stopped) return this.create(cache);
-    await this.put({ ...stopped, state: "starting" });
-    try {
-      await this.resume(stopped.id);
-      return await this.up(stopped);
-    } catch (e) {
-      await this.fail(stopped.id, e);
-      return this.lease(cache);
-    }
-  }
-
-  async release(id: string) {
-    if (this.sandboxes.get(id)?.state !== "busy") return;
-    // a sandbox that failed to upload holds paths the cache lacks
-    const uploaded = await this.run(id, UPLOADED).then(
-      () => true,
-      (e) => this.fail(id, e).then(() => false),
-    );
-    const sb = this.sandboxes.get(id);
-    if (uploaded && sb?.state === "busy") await this.put({ ...sb, state: "free" });
+  async fail(id: string, cause: unknown) {
+    console.error(`sandbox ${id}:`, cause);
+    await this.release(id);
   }
 
   remote(id: string) {
     return boat<{ sandbox: Remote }>(this.env, "GET", `/sandboxes/${id}`).then((r) => r.sandbox);
   }
 
-  async resume(id: string) {
-    if (["archiving", "archived"].includes((await this.remote(id)).state)) {
-      await boat(this.env, "POST", `/sandboxes/${id}/resume`, { ttlSeconds: TTL_SECONDS });
-    }
-    await this.ready(id, false);
-  }
-
-  // forks a running sandbox whose latest snapshot holds its setup, else runs setup.sh; cache is a nix store url
-  async create(cache?: string): Promise<Running> {
-    let source: string | undefined;
-    for (const sb of this.sandboxes.values()) {
-      if (source || !sb.readyAt || (sb.state !== "free" && sb.state !== "busy")) continue;
-      const { snapshotCompletedAt } = await this.remote(sb.id);
-      if (snapshotCompletedAt && Date.parse(snapshotCompletedAt) > sb.readyAt) source = sb.id;
-    }
-    const body = { name: "boat-nix-builder", type: this.env.TYPE, ttlSeconds: TTL_SECONDS };
+  // a new sandbox, set up by setup.sh; cache is a nix store url
+  async lease(cache?: string): Promise<Running> {
     const keys = await this.#keys;
-    const { sandbox } = await (source
-      ? boat<Created>(this.env, "POST", `/sandboxes/${source}/fork`, body)
-      : boat<Created>(this.env, "POST", "/sandboxes", {
-          ...body,
-          setupScript,
-          env: {
-            SETUP: this.env.SETUP,
-            BUILDER_ENV: this.env.BUILDER_ENV ?? "",
-            ...(cache && { CACHE_URL: cache, CACHE_KEY: keys.cacheKey }),
-            ...(cache && !this.env.CACHE_URL && { CACHE_TOKEN: keys.cacheToken }),
-          },
-        }));
-    const sb = await this.put({ id: sandbox.id, state: "starting" });
+    const { sandbox } = await boat<Created>(this.env, "POST", "/sandboxes", {
+      name: "boat-nix-builder",
+      type: this.env.TYPE,
+      ttlSeconds: TTL_SECONDS,
+      setupScript,
+      env: {
+        SETUP: this.env.SETUP,
+        BUILDER_ENV: this.env.BUILDER_ENV ?? "",
+        ...(cache && { CACHE_URL: cache, CACHE_KEY: keys.cacheKey }),
+        ...(cache && !this.env.CACHE_URL && { CACHE_TOKEN: keys.cacheToken }),
+      },
+    });
+    await this.put({ id: sandbox.id, state: "starting" });
     try {
-      await this.ready(sb.id, !source);
-      return await this.up(sb);
+      await this.ready(sandbox.id);
+      return await this.up(sandbox.id);
     } catch (e) {
-      await this.fail(sb.id, e);
+      await this.fail(sandbox.id, e);
       throw e;
     }
   }
 
-  async ready(id: string, setup: boolean) {
+  async ready(id: string) {
     for (const end = Date.now() + READY_MS; Date.now() < end; await scheduler.wait(2000)) {
       const s = await this.remote(id);
       if (["error", "cancelled"].includes(s.state) || s.setupStatus === "failed") {
         throw new Error(`${s.state}, setup ${s.setupStatus}: ${s.error ?? s.setupError}`);
       }
-      if (["ready", "idle", "running"].includes(s.state) && (!setup || s.setupStatus === "done")) return;
+      if (["ready", "idle", "running"].includes(s.state) && s.setupStatus === "done") return;
     }
     throw new Error(`not ready in ${READY_MS / 60_000} minutes`);
   }
@@ -191,56 +153,40 @@ export class Pool extends DurableObject<Env> {
     return out.stdout;
   }
 
-  // runs START, then authorizes the client key and leases the sandbox
-  async up(sb: Sandbox): Promise<Running> {
-    if (this.env.START) await this.run(sb.id, this.env.START);
+  // authorizes the client key and leases the sandbox
+  async up(id: string): Promise<Running> {
     const { sshEndpoint, hostKey } = await boat<{ sshEndpoint: string; hostKey: string }>(
       this.env,
       "POST",
-      `/sandboxes/${sb.id}/sshkey`,
+      `/sandboxes/${id}/sshkey`,
       { key: publicKey((await this.#keys).client) },
     );
     const [, key] = hostKey.split(" ");
     if (!key) throw new Error(`malformed host key: ${hostKey}`);
-    return this.put({
-      id: sb.id,
-      state: "busy",
-      endpoint: sshEndpoint,
-      hostKey: key,
-      readyAt: sb.readyAt ?? Date.now(),
-    });
+    return this.put({ id, state: "busy", endpoint: sshEndpoint, hostKey: key });
   }
 
-  // renews every running sandbox or stops it; any error fails that sandbox alone
+  // renews every sandbox or deletes it; any error fails that sandbox alone
   async alarm() {
     try {
       for (const { id } of [...this.sandboxes.values()]) await this.tick(id).catch((e) => this.fail(id, e));
     } finally {
-      if ([...this.sandboxes.values()].some((sb) => sb.state !== "stopped")) {
-        await this.ctx.storage.setAlarm(Date.now() + TICK_MS);
-      }
+      if (this.sandboxes.size) await this.ctx.storage.setAlarm(Date.now() + TICK_MS);
     }
   }
 
   async tick(id: string) {
     const sb = this.sandboxes.get(id);
-    if (!sb || sb.state === "stopped") return;
+    if (!sb) return;
     const age = Date.now() - sb.since;
-    if (sb.state === "starting" || sb.state === "stopping") {
-      if (age > READY_MS) throw new Error(`${sb.state} for ${Math.round(age / 60_000)} minutes`);
+    if (sb.state === "starting") {
+      if (age > READY_MS) throw new Error(`starting for ${Math.round(age / 60_000)} minutes`);
       return;
     }
-    if (sb.state === "busy" && age >= TICK_MS) {
+    if (age >= TICK_MS) {
       // a busy sandbox without a daemon lost its release
       const stdout = await this.run(id, "pgrep -cf '[n]ix-daemon --stdio' || true");
-      const now = this.sandboxes.get(id);
-      if (now?.state === "busy" && Number(stdout) === 0) await this.put({ ...now, state: "free" });
-    }
-    if (sb.state === "free" && age >= TICK_MS) {
-      await this.put({ id, state: "stopping", readyAt: sb.readyAt });
-      await boat(this.env, "POST", `/sandboxes/${id}/stop`, {});
-      await this.put({ id, state: "stopped", readyAt: sb.readyAt });
-      return;
+      if (Number(stdout) === 0 && this.sandboxes.has(id)) return this.release(id);
     }
     await boat(this.env, "PATCH", `/sandboxes/${id}`, { ttlSeconds: TTL_SECONDS });
   }

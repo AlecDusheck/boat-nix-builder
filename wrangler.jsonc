@@ -15,8 +15,8 @@
   "secrets": { "required": ["BOAT_API_KEY", "AUTHORIZED_KEYS"] },
   // TYPE: sandbox size. CACHE_URL: a nix store url (s3://…, https://…) to use instead of the R2 binding;
   // its credentials go in the optional BUILDER_ENV secret, KEY=value lines for nix on the sandboxes.
-  // SETUP: shell run at the end of each new sandbox's setup. START: shell run each time a sandbox starts.
-  "vars": { "TYPE": "large", "CACHE_URL": "", "SETUP": "", "START": "" },
+  // SETUP: shell run at the end of each sandbox's setup.
+  "vars": { "TYPE": "large", "CACHE_URL": "", "SETUP": "" },
   "rules": [{ "type": "Text", "globs": ["**/*.sh"] }],
   // ssh2 on workers
   "build": { "command": "node build.mjs" },

@@ -3,7 +3,7 @@
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/AlecDusheck/boat-nix-builder)
 
 Auto-scaling Nix remote builders on [boat.dev](https://boat.dev) sandboxes.
-Each build runs on its own x86_64-linux sandbox.
+Each build runs on its own x86_64-linux sandbox, deleted when the build ends.
 
 ## Setup
 
@@ -15,7 +15,7 @@ You need your SSH key. Any key without a passphrase works:
 A boat API key:
 
     boat api-key create nix-builder --ttl 365d --actions \
-      sandbox.create,sandbox.read,sandbox.update,sandbox.stop,sandbox.resume,sandbox.fork,exec,ssh
+      sandbox.create,sandbox.read,sandbox.update,sandbox.delete-own,exec,ssh
 
 Then, deploy with the button above. Or:
 
@@ -66,13 +66,12 @@ With [websocat](https://github.com/vi/websocat):
 
 ## Configuration
 
-`wrangler.jsonc`, for sandboxes made after a change:
+`wrangler.jsonc`:
 
     TYPE         sandbox size: small, default, large, xlarge
     r2_buckets   the cache, for paths up to 100 MB compressed; remove it for none
     CACHE_URL    any Nix store instead, e.g. s3://bucket?endpoint=...
-    SETUP        shell run at the end of each new sandbox's setup
-    START        shell run each time a sandbox starts, for state lost on boot
+    SETUP        shell run at the end of each sandbox's setup
     BUILDER_ENV  secret: KEY=value lines for Nix on the sandboxes, e.g. AWS_ACCESS_KEY_ID
     CACHE_KEY    secret: a Nix signing key to use instead of a generated one
     placement    runs the Worker near boat's machines

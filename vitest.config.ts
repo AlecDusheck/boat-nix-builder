@@ -9,7 +9,7 @@ export default defineConfig({
   plugins: [
     cloudflareTest({
       wrangler: { configPath: "./wrangler.jsonc" },
-      miniflare: { bindings: { BOAT_API_KEY: "test", AUTHORIZED_KEYS: "", START: "systemctl restart systemd-binfmt" } },
+      miniflare: { bindings: { BOAT_API_KEY: "test", AUTHORIZED_KEYS: "" } },
     }),
   ],
 });
