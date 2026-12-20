@@ -64,6 +64,8 @@ With [websocat](https://github.com/vi/websocat):
 
 `8` is the number of builds at once.
 
+Cloudflare restarts Workers from time to time and ends their connections. A build running then fails.
+
 ## Configuration
 
 `wrangler.jsonc`:
